@@ -35,18 +35,35 @@ REM SET BUILD_WIN_PORTABLE=ON
 
 SETLOCAL ENABLEEXTENSIONS ENABLEDELAYEDEXPANSION
 
+REM Prefer the project-local Qt SDK without changing the system PATH.
+IF EXIST "%~dp0dependencies\Qt\5.15.2\msvc2019_64\bin\qmake.exe" (
+   SET "QTDIR=%~dp0dependencies\Qt\5.15.2\msvc2019_64"
+   SET "PATH=!QTDIR!\bin;!PATH!"
+   SET "CMAKE_PREFIX_PATH=!QTDIR!;!CMAKE_PREFIX_PATH!"
+)
+
 IF "%GENERATOR_NAME%"=="" (
    CALL :FIND_GENERATOR
 )
 
 IF "%GENERATOR_NAME%"=="" (
-   ECHO "No supported version of Microsoft Visual Studio (2017, 2019 or 2022) found."
+   ECHO "No supported version of Microsoft Visual Studio (2017, 2019, 2022 or 2026) found."
    GOTO :END
+)
+
+REM Use the CMake bundled with Visual Studio when none is on PATH (no global install needed).
+WHERE cmake >NUL 2>&1
+IF ERRORLEVEL 1 (
+   IF EXIST "%VS_INSTALL_PATH%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" (
+      SET "PATH=%VS_INSTALL_PATH%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;!PATH!"
+   )
 )
 
 REM BUILD_64 and BUILD_FOR_WINSTORE are used in CMakeLists.txt
 SET BUILD_FOR_WINSTORE=OFF
 SET "BUILD_FOLDER=msvc.build"
+REM Keep VS 2026 builds apart from older-generator build trees.
+IF "%GENERATOR_NAME%"=="Visual Studio 18 2026" SET "BUILD_FOLDER=msvc.build_vs2026"
 SET "INSTALL_FOLDER=msvc.install"
 
 IF "%2"=="32" (
@@ -148,8 +165,11 @@ IF /I "%1"=="clean" (
    SET VSWHERE="%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
    IF NOT EXIST %VSWHERE% EXIT /B !ERRORLEVEL!
 
-   REM Try Visual Studio 2022 first.
-   CALL :FIND_GENERATOR_VERSION %VSWHERE% 17 2022
+   REM Try Visual Studio 2026 first.
+   CALL :FIND_GENERATOR_VERSION %VSWHERE% 18 2026
+
+   REM Fall back to Visual Studio 2022.
+   IF "%GENERATOR_NAME%"=="" CALL :FIND_GENERATOR_VERSION %VSWHERE% 17 2022
 
    REM Fall back to Visual Studio 2019.
    IF "%GENERATOR_NAME%"=="" CALL :FIND_GENERATOR_VERSION %VSWHERE% 16 2019
@@ -165,7 +185,10 @@ IF /I "%1"=="clean" (
    REM Checks if the specified VS version is installed, and if so, sets GENERATOR_NAME to the appropriate CMake generator name.
 
    FOR /F "usebackq delims=. tokens=1" %%I IN (`%1 -version [%2^,^) -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion -format value`) DO (
-      IF "%%I"=="%2" SET GENERATOR_NAME=Visual Studio %2 %3
+      IF "%%I"=="%2" (
+         SET GENERATOR_NAME=Visual Studio %2 %3
+         FOR /F "usebackq delims=" %%P IN (`%1 -version [%2^,^) -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath -format value`) DO SET "VS_INSTALL_PATH=%%P"
+      )
    )
 
    EXIT /B !ERRORLEVEL!
