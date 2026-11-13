@@ -1018,7 +1018,7 @@ void KeyEditorView::paintControllerLane(QPainter& painter, const QRect& dirty)
             const QRect graph = controllerContentRect().adjusted(0, 8, 0, -10);
             constexpr qreal minimumBpm = 20.0;
             constexpr qreal maximumBpm = 300.0;
-            auto tempoY = [&graph](qreal bpm) {
+            auto tempoY = [&graph, minimumBpm, maximumBpm](qreal bpm) {
                   const qreal ratio = (qBound(minimumBpm, bpm, maximumBpm) - minimumBpm)
                                     / (maximumBpm - minimumBpm);
                   return graph.bottom() - qRound(ratio * qMax(1, graph.height()));

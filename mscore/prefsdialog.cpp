@@ -730,9 +730,7 @@ void PreferenceDialog::updateValues(bool useDefaultValues, bool setup)
 
                   connect(portaudioApi, QOverload<int>::of(&QComboBox::activated), this, &PreferenceDialog::portaudioApiActivated);
 #ifdef USE_PORTMIDI
-                  PortMidiDriver* midiDriver = static_cast<PortMidiDriver*>(audio->mididriver());
-                  if (midiDriver)
-                        refreshPortMidiDeviceLists();
+                  refreshPortMidiDeviceLists();
 #endif
                   }
             }
@@ -783,14 +781,14 @@ void PreferenceDialog::refreshPortMidiDeviceLists()
             return;
       Portaudio* audio = static_cast<Portaudio*>(seq->driver());
       PortMidiDriver* midiDriver = audio ? static_cast<PortMidiDriver*>(audio->mididriver()) : nullptr;
-      if (!midiDriver)
-            return;
 
       const QString previousInput = portMidiInput->currentText();
       const QString previousOutput = portMidiOutput->currentText();
-      const QStringList midiInputs = midiDriver->deviceInList();
-      const QStringList midiOutputs = midiDriver->deviceOutList();
-      const PmDeviceInfo* info = Pm_GetDeviceInfo(midiDriver->getInputId());
+      // An unavailable input can leave the audio driver running without a
+      // MIDI driver. Still rebuild both lists so removed devices disappear.
+      const QStringList midiInputs = PortMidiDriver::deviceInList();
+      const QStringList midiOutputs = PortMidiDriver::deviceOutList();
+      const PmDeviceInfo* info = midiDriver ? Pm_GetDeviceInfo(midiDriver->getInputId()) : nullptr;
       const QString activeInput = info && info->input
             ? QString(info->interf) + "," + QString(info->name) : QString();
 
@@ -1523,7 +1521,9 @@ void PreferenceDialog::apply()
             preferences.setPreference(PREF_IO_PORTMIDI_INPUTDEVICE, portMidiInput->currentText());
             preferences.setPreference(PREF_IO_PORTMIDI_OUTPUTDEVICE, portMidiOutput->currentText());
             preferences.setPreference(PREF_IO_PORTMIDI_OUTPUTLATENCYMILLISECONDS, portMidiOutputLatencyMilliseconds->value());
-            if (seq->driver() && static_cast<PortMidiDriver*>(static_cast<Portaudio*>(seq->driver())->mididriver())->isSameCoreMidiIacBus(preferences.getString(PREF_IO_PORTMIDI_INPUTDEVICE), preferences.getString(PREF_IO_PORTMIDI_OUTPUTDEVICE))) {
+            PortMidiDriver* midiDriver = portAudioIsUsed && seq && seq->driver()
+                  ? static_cast<PortMidiDriver*>(static_cast<Portaudio*>(seq->driver())->mididriver()) : nullptr;
+            if (midiDriver && midiDriver->isSameCoreMidiIacBus(preferences.getString(PREF_IO_PORTMIDI_INPUTDEVICE), preferences.getString(PREF_IO_PORTMIDI_OUTPUTDEVICE))) {
                   QMessageBox msgBox;
                   msgBox.setWindowTitle(tr("Possible MIDI Loopback"));
                   msgBox.setIcon(QMessageBox::Warning);

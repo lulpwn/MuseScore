@@ -54,8 +54,8 @@ class PortMidiDriver : public MidiDriver {
       virtual void getOutputPollFd(struct pollfd**, int* n);
       virtual void read();
       virtual void write(const Event&);
-      QStringList deviceInList() const;
-      QStringList deviceOutList() const;
+      static QStringList deviceInList();
+      static QStringList deviceOutList();
       int getDeviceIn(const QString& interfaceAndName);
       int getDeviceOut(const QString& interfaceAndName);
       PmStream* getInputStream() { return inputStream; }

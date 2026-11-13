@@ -202,10 +202,28 @@ static int curvedMidiInputVelocity(int velocity)
       if (velocity <= 0)
             return 0;
 
+      const int curve = qBound(0, preferences.getInt(PREF_IO_MIDI_INPUTVELOCITYCURVE), 5);
+      if (curve == 5) {
+            // Halve differences through the normal range, keeping 64 unchanged.
+            // Quadratic shoulders below 32 and above 96 restore the quietest
+            // and loudest layers at 1 and 127. Their slopes meet the middle
+            // section at 0.5, avoiding abrupt changes in response.
+            const int input = qBound(1, velocity, 127);
+            double output = 64.0 + 0.5 * (input - 64);
+            if (input < 32) {
+                  const double belowShoulder = 32 - input;
+                  output -= (31.5 / (31.0 * 31.0)) * belowShoulder * belowShoulder;
+                  }
+            else if (input > 96) {
+                  const double aboveShoulder = input - 96;
+                  output += (31.5 / (31.0 * 31.0)) * aboveShoulder * aboveShoulder;
+                  }
+            return qBound(1, qRound(output), 127);
+            }
+
       // Keyboard-response presets. They deliberately preserve the full
       // 1..127 range, unlike a simple gain which may reach the MIDI ceiling.
       static const double exponents[] = { 1.50, 1.20, 1.00, 0.75, 0.55 };
-      const int curve = qBound(0, preferences.getInt(PREF_IO_MIDI_INPUTVELOCITYCURVE), 4);
       const double normalized = qBound(1, velocity, 127) / 127.0;
       return qBound(1, qRound(127.0 * std::pow(normalized, exponents[curve])), 127);
       }

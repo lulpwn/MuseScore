@@ -2935,7 +2935,7 @@
           <item row="4" column="1">
            <widget class="QComboBox" name="midiInputVelocityCurve">
             <property name="toolTip">
-             <string>Adjust the shape of the incoming MIDI velocity response before MIDI sensitivity is applied.</string>
+             <string>Adjust the incoming MIDI velocity response before MIDI sensitivity is applied. Compressed reduces velocity differences through the middle range, with smooth transitions preserving the quietest and loudest velocities (1 and 127). Use MIDI sensitivity 0 to preserve both endpoints.</string>
             </property>
             <property name="accessibleName">
              <string>MIDI input velocity curve</string>
@@ -2945,6 +2945,7 @@
             <item><property name="text"><string>Medium</string></property></item>
             <item><property name="text"><string>Hard</string></property></item>
             <item><property name="text"><string>Harder</string></property></item>
+            <item><property name="text"><string>Compressed</string></property></item>
            </widget>
           </item>
           <item row="0" column="2">

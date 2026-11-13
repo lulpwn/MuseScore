@@ -86,6 +86,12 @@ PortMidiDriver::~PortMidiDriver()
 
 bool PortMidiDriver::init()
       {
+      // Device listing can initialize PortMidi without an active driver,
+      // particularly when no devices were available on the previous refresh.
+      // Rebuild that cached enumeration before this new driver opens streams.
+      Q_ASSERT(!inputStream && !outputStream && !timer);
+      Pm_Terminate();
+      Pm_Initialize();
       inputId = getDeviceIn(preferences.getString(PREF_IO_PORTMIDI_INPUTDEVICE)); // Note: allow init even if inputId == pmNoDevice, in case of output
       outputId = getDeviceOut(preferences.getString(PREF_IO_PORTMIDI_OUTPUTDEVICE)); // Note: allow init even if outputId == pmNoDevice, since input is more important than output.
       bool autoGrabbing = false;
@@ -124,7 +130,7 @@ bool PortMidiDriver::init()
                   }
             Pm_SetFilter(inputStream, PM_FILT_ACTIVE | PM_FILT_CLOCK | PM_FILT_SYSEX);
             PmEvent buffer[1];
-            while (Pm_Poll(inputStream))
+            while (Pm_Poll(inputStream) > 0)
                   Pm_Read(inputStream, buffer, 1);
             }
 
@@ -197,7 +203,7 @@ void PortMidiDriver::read()
       if (!inputStream)
             return;
       PmEvent buffer[1];
-      while (Pm_Poll(inputStream)) {
+      while (Pm_Poll(inputStream) > 0) {
             int n = Pm_Read(inputStream, buffer, 1);
             if (n > 0) {
                   int status  = Pm_MessageStatus(buffer[0].message);
@@ -234,13 +240,13 @@ void PortMidiDriver::write(const Event&)
 //   deviceInList
 //---------------------------------------------------------
 
-QStringList PortMidiDriver::deviceInList() const
+QStringList PortMidiDriver::deviceInList()
       {
       QStringList il;
       int interf = Pm_CountDevices();
       for (PmDeviceID id = 0; id < interf; id++) {
             const PmDeviceInfo* info = Pm_GetDeviceInfo((PmDeviceID)id);
-            if(info->input)
+            if (info && info->input)
                 il.append(QString(info->interf) + "," + QString(info->name));
             }
       return il;
@@ -250,13 +256,13 @@ QStringList PortMidiDriver::deviceInList() const
 //   deviceOutList
 //---------------------------------------------------------
 
-QStringList PortMidiDriver::deviceOutList() const
+QStringList PortMidiDriver::deviceOutList()
       {
       QStringList ol;
       int interf = Pm_CountDevices();
       for (PmDeviceID id = 0; id < interf; id++) {
             const PmDeviceInfo* info = Pm_GetDeviceInfo((PmDeviceID)id);
-            if(info->output)
+            if (info && info->output)
                 ol.append(QString(info->interf) + "," + QString(info->name));
             }
       return ol;
