@@ -20,6 +20,8 @@
 #ifndef __PORTAUDIO_H__
 #define __PORTAUDIO_H__
 
+#include <QString>
+
 #include "config.h"
 #include "driver.h"
 
@@ -39,6 +41,8 @@ class Portaudio : public Driver {
       bool initialized;
       int _sampleRate;
       unsigned long _bufferFrames { 512 };
+      double _outputLatencyMs { 0.0 };
+      QString _hostApiName;
 
       Transport state;
       bool seekflag;
@@ -73,6 +77,9 @@ class Portaudio : public Driver {
       int currentApi() const;
       int currentDevice() const;
       MidiDriver* mididriver() { return midiDriver; }
+      // Output latency reported by the open stream, and its host API name.
+      double outputLatencyMs() const    { return _outputLatencyMs; }
+      QString hostApiName() const       { return _hostApiName; }
       };
 
 

@@ -29,6 +29,10 @@ class Vst3Gui : public SynthesizerGui {
       QPushButton* _loadPlugin { nullptr };
       QPushButton* _openEditor { nullptr };
       QPushButton* _useFluidSynth { nullptr };
+      QLabel* _engineStatus { nullptr };
+      unsigned _worstLoadPermille { 0 };
+
+      void updateEngineStatus();
 
       Vst3Synth* vstSynth();
       void refresh();

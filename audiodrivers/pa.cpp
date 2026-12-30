@@ -25,6 +25,25 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+
+#include "audio/midi/audiodiagnostics.h"
+
+#if defined(_M_X64) || defined(_M_IX86) || defined(__SSE__)
+#include <xmmintrin.h>
+#define MS_HAVE_SSE_MXCSR 1
+#endif
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <avrt.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "avrt.lib")
+#endif
+#endif
 
 #ifdef USE_ALSA
 #include "alsa.h"
@@ -52,16 +71,136 @@ static std::atomic<unsigned long> outputUnderflows { 0 };
 static constexpr unsigned long DEFAULT_LIVE_AUDIO_BUFFER_FRAMES = 256;
 
 //---------------------------------------------------------
+//   defaultOutputDevice
+//    PortAudio's global default on Windows is MME, which has
+//    ~90 ms of output latency. Prefer the WASAPI default output.
+//---------------------------------------------------------
+
+static PaDeviceIndex defaultOutputDevice()
+      {
+#ifdef Q_OS_WIN
+      const PaHostApiIndex wasapi = Pa_HostApiTypeIdToHostApiIndex(paWASAPI);
+      if (wasapi >= 0) {
+            const PaHostApiInfo* info = Pa_GetHostApiInfo(wasapi);
+            if (info && info->defaultOutputDevice != paNoDevice)
+                  return info->defaultOutputDevice;
+            }
+#endif
+      return Pa_GetDefaultOutputDevice();
+      }
+
+//---------------------------------------------------------
+//   isLowLatencyHostApi
+//    Host APIs whose stream latency follows the requested
+//    latency closely. MME and DirectSound need large buffers
+//    to play without dropouts, so they keep their own default.
+//---------------------------------------------------------
+
+static bool isLowLatencyHostApi(PaHostApiTypeId type)
+      {
+      return type == paASIO || type == paWASAPI || type == paWDMKS
+          || type == paCoreAudio || type == paALSA || type == paJACK;
+      }
+
+//---------------------------------------------------------
+//   suggestedOutputLatency
+//---------------------------------------------------------
+
+static PaTime suggestedOutputLatency(const PaDeviceInfo* di, unsigned long bufferFrames, double sampleRate)
+      {
+      const PaHostApiInfo* api = Pa_GetHostApiInfo(di->hostApi);
+      if (!api || !isLowLatencyHostApi(api->type) || sampleRate <= 0.0)
+            return di->defaultLowOutputLatency;
+      // Ask for the latency of the chosen buffer size, so that the buffer
+      // setting controls the real delay instead of only the callback size.
+      // PortAudio rounds this up to the minimum the device supports.
+      return double(bufferFrames) / sampleRate;
+      }
+
+//---------------------------------------------------------
+//   framesPerCallback
+//    WASAPI (shared) and ASIO run at a period fixed by Windows'
+//    audio engine or the ASIO driver panel, e.g. 480 frames per
+//    10 ms. A fixed callback size that does not divide it (512)
+//    makes PortAudio call back irregularly: sometimes twice in one
+//    period, leaving half the time for a heavy VST and crackling.
+//    Letting PortAudio follow the device period gives one evenly
+//    timed callback per period at the same latency.
+//---------------------------------------------------------
+
+static unsigned long framesPerCallback(const PaDeviceInfo* di, unsigned long bufferFrames)
+      {
+      const PaHostApiInfo* api = di ? Pa_GetHostApiInfo(di->hostApi) : nullptr;
+      if (api && (api->type == paWASAPI || api->type == paASIO))
+            return paFramesPerBufferUnspecified;
+      return bufferFrames;
+      }
+
+//---------------------------------------------------------
 //   paCallback
 //---------------------------------------------------------
 
-int paCallback(const void*, void* out, long unsigned frames,
-   const PaStreamCallbackTimeInfo*, PaStreamCallbackFlags statusFlags, void *)
+//---------------------------------------------------------
+//   prepareAudioThread
+//    Give the audio callback thread the treatment a DAW or a
+//    plug-in's standalone app gives its own audio thread. Done
+//    once per thread; PortAudio keeps one thread per stream.
+//---------------------------------------------------------
+
+static void prepareAudioThread()
       {
-      if (statusFlags & paOutputUnderflow)
+      thread_local bool prepared = false;
+      if (prepared)
+            return;
+      prepared = true;
+#ifdef Q_OS_WIN
+      // MMCSS "Pro Audio": real-time scheduling class, so the thread is
+      // not preempted by the GUI or parked on an efficiency core.
+      DWORD taskIndex = 0;
+      HANDLE task = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
+      if (task)
+            AvSetMmThreadPriority(task, AVRT_PRIORITY_HIGH);
+      else
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+#ifdef THREAD_POWER_THROTTLING_CURRENT_VERSION
+      // Opt out of EcoQoS power throttling (Windows 11 otherwise may run
+      // the thread at reduced clock speed or on an E-core).
+      THREAD_POWER_THROTTLING_STATE throttling {};
+      throttling.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+      throttling.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+      throttling.StateMask = 0;
+      SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &throttling, sizeof(throttling));
+#endif
+      qDebug("Portaudio: audio thread MMCSS %s", task ? "Pro Audio" : "unavailable");
+#endif
+      }
+
+int paCallback(const void*, void* out, long unsigned frames,
+   const PaStreamCallbackTimeInfo*, PaStreamCallbackFlags statusFlags, void* userData)
+      {
+      const auto start = std::chrono::steady_clock::now();
+      prepareAudioThread();
+#ifdef MS_HAVE_SSE_MXCSR
+      // Flush denormals to zero (FTZ | DAZ). Decaying voices and reverb
+      // tails otherwise produce denormal floats, which are many times
+      // slower to compute. Re-applied every callback because hosted
+      // plug-ins may change MXCSR.
+      _mm_setcsr(_mm_getcsr() | 0x8040);
+#endif
+      if (statusFlags & paOutputUnderflow) {
             outputUnderflows.fetch_add(1, std::memory_order_relaxed);
+            AudioDiagnostics::outputUnderflows().fetch_add(1, std::memory_order_relaxed);
+            }
       seq->setInitialMillisecondTimestampWithLatency();
       seq->process((unsigned)frames, (float*)out);
+
+      const Portaudio* driver = static_cast<const Portaudio*>(userData);
+      const int sampleRate = driver ? driver->sampleRate() : 0;
+      if (sampleRate > 0) {
+            const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            AudioDiagnostics::framesPerCallback().store(unsigned(frames), std::memory_order_relaxed);
+            AudioDiagnostics::recordCallback(elapsed, double(frames) / sampleRate);
+            }
       return 0;
       }
 
@@ -115,7 +254,7 @@ bool Portaudio::init(bool)
 
       PaDeviceIndex idx = preferences.getInt(PREF_IO_PORTAUDIO_DEVICE);
       if (idx < 0) {
-            idx = Pa_GetDefaultOutputDevice();
+            idx = defaultOutputDevice();
             qDebug("No device selected.  PortAudio detected %d devices.  Will use the default device (index %d).", Pa_GetDeviceCount(), idx);
             }
 
@@ -123,7 +262,7 @@ bool Portaudio::init(bool)
 
       // Select the default output device if the saved device is unavailable.
       if (di == nullptr || di->maxOutputChannels < 1) {
-            idx = Pa_GetDefaultOutputDevice();
+            idx = defaultOutputDevice();
             di = Pa_GetDeviceInfo(idx);
             }
 
@@ -142,16 +281,21 @@ bool Portaudio::init(bool)
       _bufferFrames        = configuredBufferFrames > 0
                            ? unsigned long(configuredBufferFrames)
                            : DEFAULT_LIVE_AUDIO_BUFFER_FRAMES;
-      out.suggestedLatency = di->defaultLowOutputLatency;
+      out.suggestedLatency = suggestedOutputLatency(di, _bufferFrames, _sampleRate);
       out.hostApiSpecificStreamInfo = 0;
 
       outputUnderflows.store(0, std::memory_order_relaxed);
-      err = Pa_OpenStream(&stream, 0, &out, double(_sampleRate), _bufferFrames,
+      err = Pa_OpenStream(&stream, 0, &out, double(_sampleRate), framesPerCallback(di, _bufferFrames),
                           paNoFlag, paCallback, (void*)this);
       if (err != paNoError) {
             // fall back to default device:
-            out.device = Pa_GetDefaultOutputDevice();
-            err = Pa_OpenStream(&stream, 0, &out, double(_sampleRate), _bufferFrames,
+            out.device = defaultOutputDevice();
+            di = Pa_GetDeviceInfo(out.device);
+            if (!di)
+                  return false;
+            _sampleRate = int(di->defaultSampleRate);
+            out.suggestedLatency = suggestedOutputLatency(di, _bufferFrames, _sampleRate);
+            err = Pa_OpenStream(&stream, 0, &out, double(_sampleRate), framesPerCallback(di, _bufferFrames),
                                 paNoFlag, paCallback, (void*)this);
             if (err != paNoError) {
                   qDebug("Portaudio open stream %d failed: %s", idx, Pa_GetErrorText(err));
@@ -161,8 +305,11 @@ bool Portaudio::init(bool)
       const PaStreamInfo* si = Pa_GetStreamInfo(stream);
       if (si)
             _sampleRate = int(si->sampleRate);
-      qDebug("Portaudio: buffer %lu frames, output latency %.1f ms",
-             _bufferFrames, si ? si->outputLatency * 1000.0 : out.suggestedLatency * 1000.0);
+      _outputLatencyMs = (si ? si->outputLatency : out.suggestedLatency) * 1000.0;
+      const PaHostApiInfo* apiInfo = Pa_GetHostApiInfo(di->hostApi);
+      _hostApiName = apiInfo ? QString::fromLocal8Bit(apiInfo->name) : QString();
+      qDebug("Portaudio: %s, buffer %lu frames, output latency %.1f ms",
+             qPrintable(_hostApiName), _bufferFrames, _outputLatencyMs);
 #ifdef USE_ALSA
       midiDriver = new AlsaMidiDriver(seq);
 #endif
@@ -392,7 +539,7 @@ int Portaudio::currentApi() const
       {
       PaDeviceIndex idx = preferences.getInt(PREF_IO_PORTAUDIO_DEVICE);
       if (idx < 0)
-            idx = Pa_GetDefaultOutputDevice();
+            idx = defaultOutputDevice();
 
       for (int api = 0; api < Pa_GetHostApiCount(); ++api) {
             const PaHostApiInfo* info = Pa_GetHostApiInfo(api);
@@ -416,7 +563,7 @@ int Portaudio::currentDevice() const
       {
       PaDeviceIndex idx = preferences.getInt(PREF_IO_PORTAUDIO_DEVICE);
       if (idx < 0)
-            idx = Pa_GetDefaultOutputDevice();
+            idx = defaultOutputDevice();
 
       for (int api = 0; api < Pa_GetHostApiCount(); ++api) {
             const PaHostApiInfo* info = Pa_GetHostApiInfo(api);

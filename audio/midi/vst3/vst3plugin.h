@@ -57,6 +57,9 @@ class Vst3Plugin : public std::enable_shared_from_this<Vst3Plugin> {
       QMutex _processMutex;
       QMutex _pendingParametersMutex;
       std::vector<std::pair<Steinberg::Vst::ParamID, Steinberg::Vst::ParamValue>> _pendingParameters;
+      // Swapped with _pendingParameters each block so both keep their
+      // capacity and the audio thread never allocates or frees.
+      std::vector<std::pair<Steinberg::Vst::ParamID, Steinberg::Vst::ParamValue>> _processingParameters;
 
       std::atomic<bool> _initialized { false };
       std::atomic<bool> _playing { false };

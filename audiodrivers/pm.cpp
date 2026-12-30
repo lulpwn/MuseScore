@@ -29,6 +29,7 @@
 #endif
 
 #include "pm.h"
+#include "audio/midi/audiodiagnostics.h"
 #include "mscore/preferences.h"
 #include "mscore/musescore.h"
 #include "mscore/seq.h"
@@ -40,6 +41,7 @@ namespace Ms {
 // note could even reach the synth, which is very noticeable when playing a
 // VST. Keep the poll inexpensive, but service it at a musical-input rate.
 static constexpr int MIDI_INPUT_POLL_INTERVAL_MS = 2;
+static constexpr int MIN_MIDI_INPUT_BUFFER_EVENTS = 4096;
 
 //---------------------------------------------------------
 //   PortMidiDriver
@@ -116,10 +118,15 @@ bool PortMidiDriver::init()
       Pt_Start(MIDI_INPUT_POLL_INTERVAL_MS, 0, 0);
 
       if (inputId != pmNoDevice) {
+            // Input is read on the GUI thread. A small queue overflows while
+            // the GUI is briefly busy (score layout, plug-in editor drawing),
+            // and PortMidi then drops every event, notes included, until the
+            // queue is drained. Digital pianos also send continuous pedal and
+            // high-resolution velocity data, so keep generous headroom.
             PmError error = Pm_OpenInput(&inputStream,
                inputId,
                (void*)DRIVER_INFO,
-               preferences.getInt(PREF_IO_PORTMIDI_INPUTBUFFERCOUNT),
+               qMax(MIN_MIDI_INPUT_BUFFER_EVENTS, preferences.getInt(PREF_IO_PORTMIDI_INPUTBUFFERCOUNT)),
                ((PmTimeProcPtr) Pt_Time),
                (void*)TIME_INFO);
             if (error != pmNoError) {
@@ -205,6 +212,10 @@ void PortMidiDriver::read()
       PmEvent buffer[1];
       while (Pm_Poll(inputStream) > 0) {
             int n = Pm_Read(inputStream, buffer, 1);
+            if (n == pmBufferOverflow) {
+                  AudioDiagnostics::midiInputOverflows().fetch_add(1, std::memory_order_relaxed);
+                  continue;
+                  }
             if (n > 0) {
                   int status  = Pm_MessageStatus(buffer[0].message);
                   int type    = status & 0xF0;

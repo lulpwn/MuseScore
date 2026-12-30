@@ -42,6 +42,8 @@ ParamValue normalized7Bit(int value)
 Vst3Plugin::Vst3Plugin(const Vst3PluginDescriptor& descriptor)
    : _descriptor(descriptor), _events(512)
       {
+      _pendingParameters.reserve(1024);
+      _processingParameters.reserve(1024);
       }
 
 Vst3Plugin::~Vst3Plugin()
@@ -325,12 +327,12 @@ void Vst3Plugin::process(unsigned frames, float* interleavedStereo)
 
       QMutexLocker locker(&_processMutex);
 
-      std::vector<std::pair<ParamID, ParamValue>> pending;
+      _processingParameters.clear();
       {
       QMutexLocker pendingLocker(&_pendingParametersMutex);
-      pending.swap(_pendingParameters);
+      _processingParameters.swap(_pendingParameters);
       }
-      for (const auto& change : pending) {
+      for (const auto& change : _processingParameters) {
             int32 queueIndex = 0;
             IParamValueQueue* queue = _parameters.addParameterData(change.first, queueIndex);
             if (queue) {

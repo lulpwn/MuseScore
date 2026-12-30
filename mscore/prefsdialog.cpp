@@ -728,6 +728,20 @@ void PreferenceDialog::updateValues(bool useDefaultValues, bool setup)
                   portaudioDevice->addItems(devices);
                   portaudioDevice->setCurrentIndex(audio->currentDevice());
 
+                  // Show the latency the open stream actually has. With MME or
+                  // DirectSound it is far above the buffer size, which makes
+                  // live playing and VST instruments feel delayed.
+                  if (audio->outputLatencyMs() > 0.0) {
+                        portaudioBufferFramesLabel->setText(tr("Audio buffer (output latency %1 ms):")
+                              .arg(audio->outputLatencyMs(), 0, 'f', 1));
+                        const QString api = audio->hostApiName();
+                        if (api.contains("MME", Qt::CaseInsensitive) || api.contains("DirectSound", Qt::CaseInsensitive))
+                              portaudioBufferFramesLabel->setToolTip(tr("%1 adds a large fixed delay regardless of the buffer size. "
+                                    "Choose WASAPI or ASIO for low-latency live playing.").arg(api));
+                        else
+                              portaudioBufferFramesLabel->setToolTip(QString());
+                        }
+
                   connect(portaudioApi, QOverload<int>::of(&QComboBox::activated), this, &PreferenceDialog::portaudioApiActivated);
 #ifdef USE_PORTMIDI
                   refreshPortMidiDeviceLists();

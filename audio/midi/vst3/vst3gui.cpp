@@ -22,6 +22,9 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
+#include "audio/midi/audiodiagnostics.h"
 #include "vst3synth.h"
 
 namespace Ms {
@@ -110,6 +113,30 @@ Vst3Gui::Vst3Gui(Vst3Synth* synthesizer)
       directoriesLayout->addLayout(directoryButtonLayout);
       rootLayout->addWidget(directoriesGroup);
 
+      auto* engineGroup = new QGroupBox(tr("Audio engine"), this);
+      auto* engineLayout = new QHBoxLayout(engineGroup);
+      _engineStatus = new QLabel(engineGroup);
+      _engineStatus->setWordWrap(true);
+      _engineStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
+      _engineStatus->setToolTip(tr("Load is the time MuseScore's audio callback (including the VST) takes, as a share of "
+                                   "the audio it produces. Above 100% the block was late: an overrun, heard as a crackle. "
+                                   "Crackles or missing notes with low load and no overruns come from inside the plug-in "
+                                   "(for example disk streaming or its voice limit)."));
+      auto* resetEngineButton = new QPushButton(tr("Reset"), engineGroup);
+      engineLayout->addWidget(_engineStatus, 1);
+      engineLayout->addWidget(resetEngineButton);
+      rootLayout->addWidget(engineGroup);
+      connect(resetEngineButton, &QPushButton::clicked, this, [this]() {
+            AudioDiagnostics::reset();
+            _worstLoadPermille = 0;
+            updateEngineStatus();
+            });
+      auto* engineTimer = new QTimer(this);
+      engineTimer->setInterval(500);
+      connect(engineTimer, &QTimer::timeout, this, &Vst3Gui::updateEngineStatus);
+      engineTimer->start();
+      updateEngineStatus();
+
       connect(addButton, SIGNAL(clicked()), SLOT(addDirectory()));
       connect(_removeDirectory, SIGNAL(clicked()), SLOT(removeDirectory()));
       connect(rescanButton, SIGNAL(clicked()), SLOT(rescan()));
@@ -122,6 +149,25 @@ Vst3Gui::Vst3Gui(Vst3Synth* synthesizer)
       connect(_useFluidSynth, SIGNAL(clicked()), SLOT(useFluidSynth()));
 
       refresh();
+      }
+
+void Vst3Gui::updateEngineStatus()
+      {
+      if (!_engineStatus || !isVisible())
+            return;
+      const unsigned average = AudioDiagnostics::loadPermilleAverage().load(std::memory_order_relaxed);
+      const unsigned recentPeak = AudioDiagnostics::loadPermillePeak().exchange(0, std::memory_order_relaxed);
+      _worstLoadPermille = std::max(_worstLoadPermille, recentPeak);
+      const unsigned frames = AudioDiagnostics::framesPerCallback().load(std::memory_order_relaxed);
+      _engineStatus->setText(
+         tr("Load %1% (peak %2%, worst %3%)  ·  block %4 frames  ·  overruns %5  ·  device dropouts %6  ·  MIDI input overflows %7")
+         .arg(average / 10.0, 0, 'f', 1)
+         .arg(recentPeak / 10.0, 0, 'f', 1)
+         .arg(_worstLoadPermille / 10.0, 0, 'f', 1)
+         .arg(frames)
+         .arg(AudioDiagnostics::overruns().load(std::memory_order_relaxed))
+         .arg(AudioDiagnostics::outputUnderflows().load(std::memory_order_relaxed))
+         .arg(AudioDiagnostics::midiInputOverflows().load(std::memory_order_relaxed)));
       }
 
 Vst3Synth* Vst3Gui::vstSynth()
